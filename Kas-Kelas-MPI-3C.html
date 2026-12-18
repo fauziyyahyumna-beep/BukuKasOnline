@@ -1,0 +1,2061 @@
+<!DOCTYPE html>
+<html lang="id"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kas Kelas MPI 3C — UIN Siber Syekh Nurjati Cirebon</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest" crossorigin="anonymous"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          colors: {
+            blush: '#FFF7FA',
+            petal: '#FFE4EC',
+            rosebud: '#F472B6',
+            berry: '#DB2777'
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background: linear-gradient(180deg, #FFF7FA 0%, #FFFFFF 55%, #FFF7FA 100%);
+      color: #1F2937;
+    }
+    .glass-card {
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border: 1px solid #FCE7F3;
+    }
+    .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scroll::-webkit-scrollbar-thumb { background: #F9A8D4; border-radius: 9999px; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #FFFFFF !important; }
+      .print-break { page-break-inside: avoid; }
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Inter, system-ui, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.bottom-5{bottom:1.25rem}.right-5{right:1.25rem}.z-50{z-index:50}.mb-1\.5{margin-bottom:0.375rem}.mb-3{margin-bottom:0.75rem}.mb-5{margin-bottom:1.25rem}.mb-6{margin-bottom:1.5rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-6{margin-top:1.5rem}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.h-14{height:3.5rem}.h-4{height:1rem}.h-7{height:1.75rem}.min-h-screen{min-height:100vh}.w-full{width:100%}.w-14{width:3.5rem}.w-4{width:1rem}.w-7{width:1.75rem}.max-w-sm{max-width:24rem}.max-w-md{max-width:28rem}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.flex-col{flex-direction:column}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-2{gap:0.5rem}.gap-1\.5{gap:0.375rem}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-t{border-top-width:1px}.border-pink-100{--tw-border-opacity:1;border-color:rgb(252 231 243 / var(--tw-border-opacity, 1))}.border-pink-200{--tw-border-opacity:1;border-color:rgb(251 207 232 / var(--tw-border-opacity, 1))}.bg-pink-100{--tw-bg-opacity:1;background-color:rgb(252 231 243 / var(--tw-bg-opacity, 1))}.bg-pink-50{--tw-bg-opacity:1;background-color:rgb(253 242 248 / var(--tw-bg-opacity, 1))}.bg-pink-50\/70{background-color:rgb(253 242 248 / 0.7)}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.from-pink-500{--tw-gradient-from:#ec4899 var(--tw-gradient-from-position);--tw-gradient-to:rgb(236 72 153 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.to-rose-500{--tw-gradient-to:#f43f5e var(--tw-gradient-to-position)}.p-1{padding:0.25rem}.p-4{padding:1rem}.p-6{padding:1.5rem}.px-4{padding-left:1rem;padding-right:1rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.pt-4{padding-top:1rem}.text-center{text-align:center}.text-2xl{font-size:1.5rem;line-height:2rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.text-gray-500{--tw-text-opacity:1;color:rgb(107 114 128 / var(--tw-text-opacity, 1))}.text-gray-600{--tw-text-opacity:1;color:rgb(75 85 99 / var(--tw-text-opacity, 1))}.text-gray-900{--tw-text-opacity:1;color:rgb(17 24 39 / var(--tw-text-opacity, 1))}.text-pink-600{--tw-text-opacity:1;color:rgb(219 39 119 / var(--tw-text-opacity, 1))}.text-pink-700{--tw-text-opacity:1;color:rgb(190 24 93 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-pink-100\/70{--tw-shadow-color:rgb(252 231 243 / 0.7);--tw-shadow:var(--tw-shadow-colored)}.shadow-pink-200{--tw-shadow-color:#fbcfe8;--tw-shadow:var(--tw-shadow-colored)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.selection\:bg-pink-200 *::selection{--tw-bg-opacity:1;background-color:rgb(251 207 232 / var(--tw-bg-opacity, 1))}.selection\:text-pink-900 *::selection{--tw-text-opacity:1;color:rgb(131 24 67 / var(--tw-text-opacity, 1))}.selection\:bg-pink-200::selection{--tw-bg-opacity:1;background-color:rgb(251 207 232 / var(--tw-bg-opacity, 1))}.selection\:text-pink-900::selection{--tw-text-opacity:1;color:rgb(131 24 67 / var(--tw-text-opacity, 1))}.hover\:bg-pink-100:hover{--tw-bg-opacity:1;background-color:rgb(252 231 243 / var(--tw-bg-opacity, 1))}.hover\:from-pink-600:hover{--tw-gradient-from:#db2777 var(--tw-gradient-from-position);--tw-gradient-to:rgb(219 39 119 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:to-rose-600:hover{--tw-gradient-to:#e11d48 var(--tw-gradient-to-position)}.hover\:text-pink-600:hover{--tw-text-opacity:1;color:rgb(219 39 119 / var(--tw-text-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-pink-400:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(244 114 182 / var(--tw-ring-opacity, 1))}@media (min-width: 640px){.sm\:p-8{padding:2rem}.sm\:px-0{padding-left:0px;padding-right:0px}}</style><script>window.__EMBEDDED_KAS_DATA__ = {"members":[{"id":"m-01","no":1,"name":"Fauziah","nim":"2408103001","roleHint":"Bendahara"},{"id":"m-02","no":2,"name":"Ahmad Fauzan","nim":"2408103002"},{"id":"m-03","no":3,"name":"Aisyah Rahmawati","nim":"2408103003"},{"id":"m-04","no":4,"name":"Bagus Saputra","nim":"2408103004"},{"id":"m-05","no":5,"name":"Citra Amelia","nim":"2408103005"},{"id":"m-06","no":6,"name":"Daffa Pratama","nim":"2408103006"},{"id":"m-07","no":7,"name":"Dewi Lestari","nim":"2408103007"},{"id":"m-08","no":8,"name":"Eka Nurhaliza","nim":"2408103008"},{"id":"m-09","no":9,"name":"Farhan Maulana","nim":"2408103009"},{"id":"m-10","no":10,"name":"Hana Safira","nim":"2408103010"},{"id":"m-11","no":11,"name":"Ilham Ramadhan","nim":"2408103011"},{"id":"m-12","no":12,"name":"Jasmine Putri","nim":"2408103012"},{"id":"m-13","no":13,"name":"Khairul Anwar","nim":"2408103013"},{"id":"m-14","no":14,"name":"Laila Maharani","nim":"2408103014"},{"id":"m-15","no":15,"name":"Muhammad Rizky","nim":"2408103015"},{"id":"m-16","no":16,"name":"Nabila Azzahra","nim":"2408103016"},{"id":"m-17","no":17,"name":"Rafi Hidayat","nim":"2408103017"},{"id":"m-18","no":18,"name":"Siti Maryam","nim":"2408103018"},{"id":"m-19","no":19,"name":"Tariq Ziyad","nim":"2408103019"},{"id":"m-20","no":20,"name":"Zahra Kamila","nim":"2408103020"}],"transactions":[{"id":"tx-prev-m-01","type":"income","category":"iuran","memberId":"m-01","memberName":"Fauziah","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-02","type":"income","category":"iuran","memberId":"m-02","memberName":"Ahmad Fauzan","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-03","type":"income","category":"iuran","memberId":"m-03","memberName":"Aisyah Rahmawati","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-04","type":"income","category":"iuran","memberId":"m-04","memberName":"Bagus Saputra","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-05","type":"income","category":"iuran","memberId":"m-05","memberName":"Citra Amelia","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-06","type":"income","category":"iuran","memberId":"m-06","memberName":"Daffa Pratama","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-07","type":"income","category":"iuran","memberId":"m-07","memberName":"Dewi Lestari","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-08","type":"income","category":"iuran","memberId":"m-08","memberName":"Eka Nurhaliza","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-09","type":"income","category":"iuran","memberId":"m-09","memberName":"Farhan Maulana","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-10","type":"income","category":"iuran","memberId":"m-10","memberName":"Hana Safira","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-11","type":"income","category":"iuran","memberId":"m-11","memberName":"Ilham Ramadhan","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-12","type":"income","category":"iuran","memberId":"m-12","memberName":"Jasmine Putri","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-13","type":"income","category":"iuran","memberId":"m-13","memberName":"Khairul Anwar","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-14","type":"income","category":"iuran","memberId":"m-14","memberName":"Laila Maharani","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-prev-m-15","type":"income","category":"iuran","memberId":"m-15","memberName":"Muhammad Rizky","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-prev-m-16","type":"income","category":"iuran","memberId":"m-16","memberName":"Nabila Azzahra","amount":10000,"date":"2026-11-05","month":"2026-11","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-curr-m-01","type":"income","category":"iuran","memberId":"m-01","memberName":"Fauziah","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-curr-m-02","type":"income","category":"iuran","memberId":"m-02","memberName":"Ahmad Fauzan","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-03","type":"income","category":"iuran","memberId":"m-03","memberName":"Aisyah Rahmawati","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-04","type":"income","category":"iuran","memberId":"m-04","memberName":"Bagus Saputra","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-curr-m-05","type":"income","category":"iuran","memberId":"m-05","memberName":"Citra Amelia","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-06","type":"income","category":"iuran","memberId":"m-06","memberName":"Daffa Pratama","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-07","type":"income","category":"iuran","memberId":"m-07","memberName":"Dewi Lestari","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-curr-m-08","type":"income","category":"iuran","memberId":"m-08","memberName":"Eka Nurhaliza","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-09","type":"income","category":"iuran","memberId":"m-09","memberName":"Farhan Maulana","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-10","type":"income","category":"iuran","memberId":"m-10","memberName":"Hana Safira","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Tunai","note":"Iuran kas bulanan"},{"id":"tx-curr-m-11","type":"income","category":"iuran","memberId":"m-11","memberName":"Ilham Ramadhan","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-curr-m-12","type":"income","category":"iuran","memberId":"m-12","memberName":"Jasmine Putri","amount":10000,"date":"2026-12-18","month":"2026-12","method":"Transfer","note":"Iuran kas bulanan"},{"id":"tx-exp-1","type":"expense","category":"pengeluaran","memberId":null,"memberName":"Keperluan Kelas","amount":45000,"date":"2026-12-18","month":"2026-12","method":"Tunai","note":"Spidol boardmarker, penghapus & fotocopy materi"}],"sentReminders":{}};</script></head>
+<body class="min-h-screen antialiased selection:bg-pink-200 selection:text-pink-900">
+  <div id="app">
+        <div class="min-h-screen flex items-center justify-center p-4">
+          <div class="w-full max-w-md glass-card rounded-3xl shadow-xl shadow-pink-100/70 p-6 sm:p-8">
+            <div class="text-center mb-6">
+              <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-pink-100 text-pink-600 mb-3">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="wallet" aria-hidden="true" class="lucide lucide-wallet w-7 h-7"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"></path><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"></path></svg>
+              </div>
+              <h1 class="text-2xl font-extrabold text-gray-900">Kas Kelas MPI 3C</h1>
+              <p class="text-sm text-pink-600 font-medium mt-0.5">UIN Siber Syekh Nurjati Cirebon</p>
+              <p class="text-xs text-gray-500 mt-1">Bendahara: Fauziah • Iuran Rp&nbsp;10.000/bulan • Batas: Setiap hari Senin</p>
+            </div>
+
+            <div class="grid grid-cols-2 gap-1.5 bg-pink-50 p-1 rounded-2xl mb-5">
+              <button onclick="state.loginTab='admin';render()" class="py-2.5 rounded-xl text-sm font-semibold transition bg-white text-pink-600 shadow-sm">
+                Admin / Bendahara
+              </button>
+              <button onclick="state.loginTab='member';render()" class="py-2.5 rounded-xl text-sm font-semibold transition text-gray-600 hover:text-pink-600">
+                Anggota Kelas
+              </button>
+            </div>
+
+            
+              <form onsubmit="handleLoginAdmin(event)" class="space-y-4">
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">PIN Bendahara (Fauziah)</label>
+                  <input type="password" value="" oninput="state.adminPinInput=this.value" placeholder="Masukkan PIN (default: 3C2026)" required="" class="w-full px-4 py-3 rounded-xl border border-pink-200 focus:outline-none focus:ring-2 focus:ring-pink-400 text-sm">
+                </div>
+                <button type="submit" class="w-full py-3 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-semibold text-sm shadow-md shadow-pink-200 transition">
+                  Masuk sebagai Bendahara
+                </button>
+              </form>
+            
+
+            <div class="mt-6 pt-4 border-t border-pink-100 flex items-center justify-between gap-2">
+              <button onclick="downloadSelfContainedHtml()" class="w-full py-2.5 px-3 rounded-xl border border-pink-200 bg-pink-50/70 hover:bg-pink-100 text-pink-700 text-xs font-semibold flex items-center justify-center gap-2 transition">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="download" aria-hidden="true" class="lucide lucide-download w-4 h-4"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></svg> Unduh Aplikasi (.html)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none no-print"></div>
+
+  <script>
+    // =========================================================================
+    // 1. IDENTITAS & KONSTANTA APLIKASI
+    // =========================================================================
+    const APP_META = {
+      name: 'Kas Kelas MPI 3C',
+      institution: 'UIN Siber Syekh Nurjati Cirebon',
+      className: 'MPI 3C',
+      treasurer: 'Fauziah',
+      monthlyFee: 10000,
+      deadlineLabel: 'Setiap hari Senin',
+      storageKey: 'kas_kelas_mpi_3c_v1',
+      adminPin: '3C2026'
+    };
+
+    const INITIAL_MEMBERS = [
+      { id: 'm-01', no: 1, name: 'Fauziah', nim: '2408103001', roleHint: 'Bendahara' },
+      { id: 'm-02', no: 2, name: 'Ahmad Fauzan', nim: '2408103002' },
+      { id: 'm-03', no: 3, name: 'Aisyah Rahmawati', nim: '2408103003' },
+      { id: 'm-04', no: 4, name: 'Bagus Saputra', nim: '2408103004' },
+      { id: 'm-05', no: 5, name: 'Citra Amelia', nim: '2408103005' },
+      { id: 'm-06', no: 6, name: 'Daffa Pratama', nim: '2408103006' },
+      { id: 'm-07', no: 7, name: 'Dewi Lestari', nim: '2408103007' },
+      { id: 'm-08', no: 8, name: 'Eka Nurhaliza', nim: '2408103008' },
+      { id: 'm-09', no: 9, name: 'Farhan Maulana', nim: '2408103009' },
+      { id: 'm-10', no: 10, name: 'Hana Safira', nim: '2408103010' },
+      { id: 'm-11', no: 11, name: 'Ilham Ramadhan', nim: '2408103011' },
+      { id: 'm-12', no: 12, name: 'Jasmine Putri', nim: '2408103012' },
+      { id: 'm-13', no: 13, name: 'Khairul Anwar', nim: '2408103013' },
+      { id: 'm-14', no: 14, name: 'Laila Maharani', nim: '2408103014' },
+      { id: 'm-15', no: 15, name: 'Muhammad Rizky', nim: '2408103015' },
+      { id: 'm-16', no: 16, name: 'Nabila Azzahra', nim: '2408103016' },
+      { id: 'm-17', no: 17, name: 'Rafi Hidayat', nim: '2408103017' },
+      { id: 'm-18', no: 18, name: 'Siti Maryam', nim: '2408103018' },
+      { id: 'm-19', no: 19, name: 'Tariq Ziyad', nim: '2408103019' },
+      { id: 'm-20', no: 20, name: 'Zahra Kamila', nim: '2408103020' }
+    ];
+
+    function getCurrentMonthKey() {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    function getPrevMonthKey(monthKey) {
+      const [y, m] = monthKey.split('-').map(Number);
+      const d = new Date(y, m - 2, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    function formatMonthLabel(monthKey) {
+      if (!monthKey) return '-';
+      const [y, m] = monthKey.split('-').map(Number);
+      const months = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+      return `${months[(m - 1) % 12]} ${y}`;
+    }
+
+    function formatRupiah(amount) {
+      return new Intl.NumberFormat('id-ID', {
+        style: 'currency',
+        currency: 'IDR',
+        maximumFractionDigits: 0
+      }).format(Number(amount) || 0);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function createSeedData() {
+      const currentMonth = getCurrentMonthKey();
+      const prevMonth = getPrevMonthKey(currentMonth);
+      const today = new Date().toISOString().slice(0, 10);
+
+      const transactions = [];
+      // Seed bulan sebelumnya untuk 16 anggota (4 anggota menunggak)
+      INITIAL_MEMBERS.slice(0, 16).forEach((m, idx) => {
+        transactions.push({
+          id: `tx-prev-${m.id}`,
+          type: 'income',
+          category: 'iuran',
+          memberId: m.id,
+          memberName: m.name,
+          amount: APP_META.monthlyFee,
+          date: `${prevMonth}-05`,
+          month: prevMonth,
+          method: idx % 2 === 0 ? 'Transfer' : 'Tunai',
+          note: 'Iuran kas bulanan'
+        });
+      });
+
+      // Seed bulan berjalan untuk 12 anggota (8 anggota belum bayar)
+      INITIAL_MEMBERS.slice(0, 12).forEach((m, idx) => {
+        transactions.push({
+          id: `tx-curr-${m.id}`,
+          type: 'income',
+          category: 'iuran',
+          memberId: m.id,
+          memberName: m.name,
+          amount: APP_META.monthlyFee,
+          date: today,
+          month: currentMonth,
+          method: idx % 3 === 0 ? 'Tunai' : 'Transfer',
+          note: 'Iuran kas bulanan'
+        });
+      });
+
+      // Seed 1 pengeluaran awal
+      transactions.push({
+        id: 'tx-exp-1',
+        type: 'expense',
+        category: 'pengeluaran',
+        memberId: null,
+        memberName: 'Keperluan Kelas',
+        amount: 45000,
+        date: today,
+        month: currentMonth,
+        method: 'Tunai',
+        note: 'Spidol boardmarker, penghapus & fotocopy materi'
+      });
+
+      return {
+        members: INITIAL_MEMBERS,
+        transactions,
+        sentReminders: {}
+      };
+    }
+
+    // =========================================================================
+    // 2. STATE & PERSISTENCE (localStorage)
+    // =========================================================================
+    let state = {
+      session: null, // null | { role: 'admin' | 'member', memberId?: string }
+      activeTab: 'dashboard',
+      selectedMonth: getCurrentMonthKey(),
+      searchStatus: '',
+      filterStatus: 'all',
+      historySearch: '',
+      historyType: 'all',
+      historyMonth: '',
+      historyDate: '',
+      editingMemberId: null,
+      editingTxId: null,
+      entryMode: 'income', // 'income' | 'expense'
+      loginTab: 'admin', // 'admin' | 'member'
+      loginMemberId: 'm-02',
+      adminPinInput: '',
+      mobileMenuOpen: false,
+      data: null
+    };
+
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(APP_META.storageKey);
+        if (!raw) {
+          const seeded = createSeedData();
+          saveData(seeded);
+          return seeded;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed.members) || !Array.isArray(parsed.transactions)) {
+          throw new Error('Struktur data tidak valid');
+        }
+        return {
+          members: parsed.members,
+          transactions: parsed.transactions,
+          sentReminders: parsed.sentReminders || {}
+        };
+      } catch (err) {
+        console.error('Gagal memuat data:', err);
+        const seeded = createSeedData();
+        saveData(seeded);
+        return seeded;
+      }
+    }
+
+    function saveData(dataObj = state.data) {
+      try {
+        localStorage.setItem(APP_META.storageKey, JSON.stringify(dataObj));
+      } catch (err) {
+        showToast('Gagal menyimpan ke penyimpanan lokal.', 'error');
+      }
+    }
+
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const styles = {
+        success: 'bg-white border-emerald-200 text-emerald-800',
+        error: 'bg-white border-rose-200 text-rose-800',
+        info: 'bg-white border-pink-200 text-pink-800'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto border rounded-2xl px-4 py-3 shadow-lg text-sm font-medium flex items-center gap-2.5 transition-all ${styles[type] || styles.info}`;
+      el.innerHTML = `<span>${escapeHtml(message)}</span>`;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(8px)';
+        setTimeout(() => el.remove(), 250);
+      }, 3200);
+    }
+
+    // =========================================================================
+    // 3. KALKULASI KEUANGAN & STATUS ANGGOTA
+    // =========================================================================
+    function getAvailableMonths() {
+      const set = new Set([getCurrentMonthKey(), getPrevMonthKey(getCurrentMonthKey())]);
+      (state.data.transactions || []).forEach(tx => {
+        if (tx.month) set.add(tx.month);
+      });
+      return Array.from(set).sort().reverse();
+    }
+
+    function getMemberStatusForMonth(memberId, targetMonth) {
+      const txs = state.data.transactions || [];
+      const paidTarget = txs.some(tx => tx.type === 'income' && tx.category === 'iuran' && tx.memberId === memberId && tx.month === targetMonth);
+      if (paidTarget) {
+        return { key: 'lunas', label: 'Lunas', badge: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+      }
+      // Cek apakah ada bulan sebelumnya yang belum lunas (menunggak)
+      const months = getAvailableMonths().filter(m => m < targetMonth);
+      const hasArrears = months.some(m => !txs.some(tx => tx.type === 'income' && tx.category === 'iuran' && tx.memberId === memberId && tx.month === m));
+      if (hasArrears) {
+        return { key: 'menunggak', label: 'Menunggak', badge: 'bg-rose-100 text-rose-700 border-rose-200' };
+      }
+      return { key: 'belum', label: 'Belum Bayar', badge: 'bg-amber-100 text-amber-800 border-amber-200' };
+    }
+
+    function getMemberTotalPaid(memberId) {
+      return (state.data.transactions || [])
+        .filter(tx => tx.type === 'income' && tx.memberId === memberId)
+        .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    }
+
+    function getFinanceSummary(monthKey = state.selectedMonth) {
+      const txs = state.data.transactions || [];
+      const totalIncome = txs.filter(t => t.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0);
+      const totalExpense = txs.filter(t => t.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0);
+      const balance = totalIncome - totalExpense;
+
+      const members = state.data.members || [];
+      const statuses = members.map(m => ({ member: m, status: getMemberStatusForMonth(m.id, monthKey) }));
+      const paidCount = statuses.filter(s => s.status.key === 'lunas').length;
+      const unpaidCount = members.length - paidCount;
+      const arrearsList = statuses.filter(s => s.status.key === 'menunggak').map(s => s.member);
+      const unpaidList = statuses.filter(s => s.status.key !== 'lunas').map(s => ({ ...s.member, status: s.status }));
+      const paidList = statuses.filter(s => s.status.key === 'lunas').map(s => s.member);
+      const percentage = members.length > 0 ? Math.round((paidCount / members.length) * 100) : 0;
+
+      return {
+        totalIncome,
+        totalExpense,
+        balance,
+        paidCount,
+        unpaidCount,
+        percentage,
+        paidList,
+        unpaidList,
+        arrearsList
+      };
+    }
+
+    // =========================================================================
+    // 4. EKSPOR LAPORAN (EXCEL / CSV, PRINT PDF, & UNDUH APLIKASI HTML)
+    // =========================================================================
+    function downloadExcelReport() {
+      const summary = getFinanceSummary(state.selectedMonth);
+      const rows = [
+        ['LAPORAN KEUANGAN KAS KELAS MPI 3C'],
+        ['Instansi', APP_META.institution],
+        ['Bendahara', APP_META.treasurer],
+        ['Periode', formatMonthLabel(state.selectedMonth)],
+        ['Total Pemasukan', summary.totalIncome],
+        ['Total Pengeluaran', summary.totalExpense],
+        ['Saldo Akhir', summary.balance],
+        [],
+        ['RIWAYAT TRANSAKSI'],
+        ['Tanggal', 'Bulan', 'Jenis', 'Nama / Keterangan', 'Metode', 'Nominal', 'Catatan']
+      ];
+
+      (state.data.transactions || []).forEach(tx => {
+        rows.push([
+          tx.date,
+          tx.month,
+          tx.type === 'income' ? 'Pemasukan' : 'Pengeluaran',
+          tx.memberName,
+          tx.method,
+          tx.type === 'income' ? tx.amount : -tx.amount,
+          tx.note || ''
+        ]);
+      });
+
+      const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Laporan-Kas-MPI-3C-${state.selectedMonth}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Laporan Excel (.csv) berhasil diunduh.');
+    }
+
+    function downloadPdfReport() {
+      state.activeTab = 'reports';
+      render();
+      setTimeout(() => window.print(), 180);
+    }
+
+    function downloadSelfContainedHtml() {
+      try {
+        const clone = document.documentElement.cloneNode(true);
+        // Embed data saat ini ke dalam script seed agar file unduhan offline tetap membawa data
+        const embeddedScript = document.createElement('script');
+        embeddedScript.textContent = `window.__EMBEDDED_KAS_DATA__ = ${JSON.stringify(state.data)};`;
+        clone.querySelector('head')?.appendChild(embeddedScript);
+
+        const htmlString = '<!DOCTYPE html>\n' + clone.outerHTML;
+        const blob = new Blob([htmlString], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Kas-Kelas-MPI-3C.html';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('Aplikasi HTML berhasil diunduh! Bisa dibuka offline.');
+      } catch (e) {
+        showToast('Gagal mengunduh file HTML.', 'error');
+      }
+    }
+
+    // =========================================================================
+    // 5. AKSI CRUD & VALIDASI
+    // =========================================================================
+    function handleLoginAdmin(e) {
+      e.preventDefault();
+      if (state.adminPinInput.trim() === APP_META.adminPin) {
+        state.session = { role: 'admin', label: APP_META.treasurer };
+        state.activeTab = 'dashboard';
+        state.adminPinInput = '';
+        showToast(`Selamat datang, Bendahara ${APP_META.treasurer}!`);
+        render();
+      } else {
+        showToast('PIN Bendahara salah. Gunakan PIN: 3C2026', 'error');
+      }
+    }
+
+    function handleLoginMember(e) {
+      e.preventDefault();
+      const member = state.data.members.find(m => m.id === state.loginMemberId);
+      if (!member) return;
+      state.session = { role: 'member', memberId: member.id, label: member.name };
+      state.activeTab = 'dashboard';
+      showToast(`Masuk sebagai ${member.name}`);
+      render();
+    }
+
+    function handleLogout() {
+      state.session = null;
+      state.mobileMenuOpen = false;
+      render();
+    }
+
+    function handleSaveEntry(e) {
+      e.preventDefault();
+      if (state.session?.role !== 'admin') {
+        showToast('Hanya Bendahara yang dapat mencatat transaksi.', 'error');
+        return;
+      }
+      const form = e.target;
+      const type = state.entryMode;
+      const amount = Number(form.amount.value);
+      const date = form.date.value;
+      const month = form.month ? form.month.value : date.slice(0, 7);
+      const method = form.method.value;
+      const note = form.note.value.trim();
+
+      if (!amount || amount <= 0) {
+        showToast('Nominal harus lebih dari Rp0.', 'error');
+        return;
+      }
+
+      if (type === 'income') {
+        const memberId = form.memberId.value;
+        const member = state.data.members.find(m => m.id === memberId);
+        if (!member) {
+          showToast('Pilih anggota terlebih dahulu.', 'error');
+          return;
+        }
+        // Validasi anti-duplikasi: 1 anggota hanya 1 iuran per bulan
+        const duplicate = state.data.transactions.some(
+          tx => tx.type === 'income' && tx.category === 'iuran' && tx.memberId === memberId && tx.month === month && tx.id !== state.editingTxId
+        );
+        if (duplicate) {
+          showToast(`${member.name} sudah tercatat membayar iuran pada ${formatMonthLabel(month)}.`, 'error');
+          return;
+        }
+
+        if (state.editingTxId) {
+          state.data.transactions = state.data.transactions.map(tx =>
+            tx.id === state.editingTxId
+              ? { ...tx, memberId: member.id, memberName: member.name, amount, date, month, method, note: note || 'Iuran kas bulanan' }
+              : tx
+          );
+          state.editingTxId = null;
+          showToast('Pembayaran berhasil diperbarui.');
+        } else {
+          state.data.transactions.unshift({
+            id: 'tx-' + Date.now(),
+            type: 'income',
+            category: 'iuran',
+            memberId: member.id,
+            memberName: member.name,
+            amount,
+            date,
+            month,
+            method,
+            note: note || 'Iuran kas bulanan'
+          });
+          showToast(`Pembayaran ${member.name} (${formatRupiah(amount)}) tersimpan.`);
+        }
+      } else {
+        const title = form.expenseTitle.value.trim() || 'Pengeluaran Kas';
+        if (state.editingTxId) {
+          state.data.transactions = state.data.transactions.map(tx =>
+            tx.id === state.editingTxId
+              ? { ...tx, memberName: title, amount, date, month, method, note: note || title }
+              : tx
+          );
+          state.editingTxId = null;
+          showToast('Pengeluaran berhasil diperbarui.');
+        } else {
+          state.data.transactions.unshift({
+            id: 'tx-exp-' + Date.now(),
+            type: 'expense',
+            category: 'pengeluaran',
+            memberId: null,
+            memberName: title,
+            amount,
+            date,
+            month,
+            method,
+            note: note || title
+          });
+          showToast(`Pengeluaran "${title}" (${formatRupiah(amount)}) tercatat.`);
+        }
+      }
+
+      saveData();
+      state.activeTab = 'history';
+      render();
+    }
+
+    function handleDeleteTx(id) {
+      if (state.session?.role !== 'admin') return;
+      state.data.transactions = state.data.transactions.filter(t => t.id !== id);
+      saveData();
+      showToast('Transaksi dihapus.');
+      render();
+    }
+
+    function handleSaveMember(e) {
+      e.preventDefault();
+      if (state.session?.role !== 'admin') return;
+      const form = e.target;
+      const name = form.memberName.value.trim();
+      const nim = form.memberNim.value.trim();
+      if (!name || !nim) {
+        showToast('Nama lengkap dan NIM wajib diisi.', 'error');
+        return;
+      }
+
+      if (state.editingMemberId) {
+        state.data.members = state.data.members.map(m =>
+          m.id === state.editingMemberId ? { ...m, name, nim } : m
+        );
+        state.data.transactions = state.data.transactions.map(tx =>
+          tx.memberId === state.editingMemberId ? { ...tx, memberName: name } : tx
+        );
+        state.editingMemberId = null;
+        showToast('Data anggota diperbarui.');
+      } else {
+        const maxNo = state.data.members.reduce((max, m) => Math.max(max, Number(m.no) || 0), 0);
+        state.data.members.push({
+          id: 'm-' + Date.now(),
+          no: maxNo + 1,
+          name,
+          nim
+        });
+        showToast(`Anggota "${name}" ditambahkan.`);
+      }
+      saveData();
+      render();
+    }
+
+    function handleDeleteMember(id) {
+      if (state.session?.role !== 'admin') return;
+      state.data.members = state.data.members.filter(m => m.id !== id);
+      saveData();
+      showToast('Anggota dihapus dari daftar.');
+      render();
+    }
+
+    function copyReminderText(member, statusLabel) {
+      const text = `Assalamu'alaikum ${member.name}, pengingat Kas Kelas MPI 3C (${APP_META.institution}). Status iuran ${formatMonthLabel(state.selectedMonth)}: ${statusLabel}. Nominal: ${formatRupiah(APP_META.monthlyFee)}. Batas pembayaran: ${APP_META.deadlineLabel}. Bendahara: ${APP_META.treasurer}.`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      ta.remove();
+
+      state.data.sentReminders[member.id] = new Date().toISOString().slice(0, 10);
+      saveData();
+      showToast(`Pesan WA untuk ${member.name} disalin.`);
+      render();
+    }
+
+    function handleResetDemoData() {
+      if (state.session?.role !== 'admin') return;
+      const seeded = createSeedData();
+      state.data = seeded;
+      saveData(seeded);
+      showToast('Data berhasil direset ke 20 anggota awal.');
+      render();
+    }
+
+    // =========================================================================
+    // 6. KOMPONEN RENDER UI
+    // =========================================================================
+    function renderLoginScreen() {
+      const members = state.data.members || [];
+      return `
+        <div class="min-h-screen flex items-center justify-center p-4">
+          <div class="w-full max-w-md glass-card rounded-3xl shadow-xl shadow-pink-100/70 p-6 sm:p-8">
+            <div class="text-center mb-6">
+              <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-pink-100 text-pink-600 mb-3">
+                <i data-lucide="wallet" class="w-7 h-7"></i>
+              </div>
+              <h1 class="text-2xl font-extrabold text-gray-900">${APP_META.name}</h1>
+              <p class="text-sm text-pink-600 font-medium mt-0.5">${APP_META.institution}</p>
+              <p class="text-xs text-gray-500 mt-1">Bendahara: ${APP_META.treasurer} • Iuran ${formatRupiah(APP_META.monthlyFee)}/bulan • Batas: ${APP_META.deadlineLabel}</p>
+            </div>
+
+            <div class="grid grid-cols-2 gap-1.5 bg-pink-50 p-1 rounded-2xl mb-5">
+              <button onclick="state.loginTab='admin';render()" class="py-2.5 rounded-xl text-sm font-semibold transition ${state.loginTab === 'admin' ? 'bg-white text-pink-600 shadow-sm' : 'text-gray-600 hover:text-pink-600'}">
+                Admin / Bendahara
+              </button>
+              <button onclick="state.loginTab='member';render()" class="py-2.5 rounded-xl text-sm font-semibold transition ${state.loginTab === 'member' ? 'bg-white text-pink-600 shadow-sm' : 'text-gray-600 hover:text-pink-600'}">
+                Anggota Kelas
+              </button>
+            </div>
+
+            ${state.loginTab === 'admin' ? `
+              <form onsubmit="handleLoginAdmin(event)" class="space-y-4">
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">PIN Bendahara (Fauziah)</label>
+                  <input type="password" value="${escapeHtml(state.adminPinInput)}" oninput="state.adminPinInput=this.value" placeholder="Masukkan PIN (default: 3C2026)" required class="w-full px-4 py-3 rounded-xl border border-pink-200 focus:outline-none focus:ring-2 focus:ring-pink-400 text-sm" />
+                </div>
+                <button type="submit" class="w-full py-3 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-semibold text-sm shadow-md shadow-pink-200 transition">
+                  Masuk sebagai Bendahara
+                </button>
+              </form>
+            ` : `
+              <form onsubmit="handleLoginMember(event)" class="space-y-4">
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">Pilih Akun Anggota</label>
+                  <select onchange="state.loginMemberId=this.value" class="w-full px-4 py-3 rounded-xl border border-pink-200 focus:outline-none focus:ring-2 focus:ring-pink-400 text-sm bg-white">
+                    ${members.map(m => `<option value="${m.id}" ${m.id === state.loginMemberId ? 'selected' : ''}>${m.no}. ${escapeHtml(m.name)} (${escapeHtml(m.nim)})</option>`).join('')}
+                  </select>
+                </div>
+                <button type="submit" class="w-full py-3 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-semibold text-sm shadow-md shadow-pink-200 transition">
+                  Masuk sebagai Anggota
+                </button>
+              </form>
+            `}
+
+            <div class="mt-6 pt-4 border-t border-pink-100 flex items-center justify-between gap-2">
+              <button onclick="downloadSelfContainedHtml()" class="w-full py-2.5 px-3 rounded-xl border border-pink-200 bg-pink-50/70 hover:bg-pink-100 text-pink-700 text-xs font-semibold flex items-center justify-center gap-2 transition">
+                <i data-lucide="download" class="w-4 h-4"></i> Unduh Aplikasi (.html)
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderNavItems() {
+      const isAdmin = state.session.role === 'admin';
+      const items = [
+        { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard' },
+        ...(isAdmin ? [{ id: 'entry', label: 'Catat Kas', icon: 'plus-circle' }] : []),
+        { id: 'status', label: 'Pelacakan Status', icon: 'check-circle-2' },
+        { id: 'members', label: 'Data Anggota', icon: 'users' },
+        { id: 'history', label: 'Riwayat', icon: 'receipt' },
+        { id: 'reports', label: 'Laporan', icon: 'file-spreadsheet' },
+        { id: 'notifications', label: 'Notifikasi', icon: 'bell' }
+      ];
+      return items.map(item => `
+        <button onclick="state.activeTab='${item.id}';state.mobileMenuOpen=false;render()" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${state.activeTab === item.id ? 'bg-pink-600 text-white shadow-sm shadow-pink-200' : 'text-gray-600 hover:bg-pink-50 hover:text-pink-700'}">
+          <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+          <span>${item.label}</span>
+        </button>
+      `).join('');
+    }
+
+    function renderDashboard() {
+      const isAdmin = state.session.role === 'admin';
+      const summary = getFinanceSummary(state.selectedMonth);
+      const months = getAvailableMonths();
+
+      let memberCard = '';
+      if (!isAdmin) {
+        const me = state.data.members.find(m => m.id === state.session.memberId);
+        const myStatus = getMemberStatusForMonth(me.id, state.selectedMonth);
+        const myTotal = getMemberTotalPaid(me.id);
+        const myHistory = state.data.transactions.filter(t => t.type === 'income' && t.memberId === me.id);
+        memberCard = `
+          <div class="glass-card rounded-2xl p-5 mb-6 border-pink-200">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <p class="text-xs font-semibold text-pink-600 uppercase tracking-wider">Status Pembayaran Pribadi</p>
+                <h2 class="text-lg font-bold text-gray-900">${escapeHtml(me.name)} <span class="text-xs font-normal text-gray-500">(${escapeHtml(me.nim)})</span></h2>
+              </div>
+              <span class="px-3 py-1 rounded-full text-xs font-semibold border ${myStatus.badge}">${myStatus.label}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="bg-pink-50/70 rounded-xl p-4">
+                <p class="text-xs text-gray-500">Total Iuran Dibayar</p>
+                <p class="text-xl font-bold text-gray-900 mt-0.5">${formatRupiah(myTotal)}</p>
+              </div>
+              <div class="bg-pink-50/70 rounded-xl p-4">
+                <p class="text-xs text-gray-500">Jumlah Transaksi Pribadi</p>
+                <p class="text-xl font-bold text-gray-900 mt-0.5">${myHistory.length}x Bayar</p>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const kpis = [
+        { label: 'Total Saldo Kas', value: formatRupiah(summary.balance), icon: 'wallet', tone: 'bg-pink-100 text-pink-600' },
+        { label: 'Total Pemasukan', value: formatRupiah(summary.totalIncome), icon: 'trending-up', tone: 'bg-emerald-100 text-emerald-700' },
+        { label: 'Total Pengeluaran', value: formatRupiah(summary.totalExpense), icon: 'trending-down', tone: 'bg-rose-100 text-rose-700' },
+        { label: 'Sudah Membayar', value: `${summary.paidCount} / ${state.data.members.length}`, icon: 'user-check', tone: 'bg-emerald-50 text-emerald-600' },
+        { label: 'Belum Membayar', value: `${summary.unpaidCount} orang`, icon: 'user-x', tone: 'bg-amber-100 text-amber-700' },
+        { label: 'Persentase Bulan Ini', value: `${summary.percentage}%`, icon: 'pie-chart', tone: 'bg-fuchsia-100 text-fuchsia-700' }
+      ];
+
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Dashboard Kas Kelas</h1>
+            <p class="text-xs sm:text-sm text-gray-500">Periode ${formatMonthLabel(state.selectedMonth)} • Batas bayar: ${APP_META.deadlineLabel}</p>
+          </div>
+          <select onchange="state.selectedMonth=this.value;render()" class="px-3.5 py-2 rounded-xl border border-pink-200 bg-white text-sm font-medium text-gray-700 focus:outline-none focus:ring-2 focus:ring-pink-400">
+            ${months.map(m => `<option value="${m}" ${m === state.selectedMonth ? 'selected' : ''}>${formatMonthLabel(m)}</option>`).join('')}
+          </select>
+        </div>
+
+        ${memberCard}
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 mb-6">
+          ${kpis.map(k => `
+            <div class="glass-card rounded-2xl p-5 flex items-center justify-between">
+              <div>
+                <p class="text-xs font-medium text-gray-500">${k.label}</p>
+                <p class="text-xl sm:text-2xl font-extrabold text-gray-900 mt-1">${k.value}</p>
+              </div>
+              <div class="w-11 h-11 rounded-2xl ${k.tone} flex items-center justify-center shrink-0">
+                <i data-lucide="${k.icon}" class="w-5 h-5"></i>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="glass-card rounded-2xl p-5">
+            <h3 class="font-bold text-gray-900 mb-3">Progress Iuran ${formatMonthLabel(state.selectedMonth)}</h3>
+            <div class="w-full h-4 bg-pink-100 rounded-full overflow-hidden mb-3">
+              <div class="h-full bg-gradient-to-r from-pink-500 to-rose-500 transition-all duration-500" style="width:${summary.percentage}%"></div>
+            </div>
+            <p class="text-xs text-gray-500">${summary.paidCount} anggota lunas, ${summary.unpaidCount} belum lunas (${summary.arrearsList.length} menunggak dari bulan sebelumnya).</p>
+          </div>
+
+          <div class="glass-card rounded-2xl p-5">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-bold text-gray-900">Pengingat Belum Bayar</h3>
+              <button onclick="state.activeTab='notifications';render()" class="text-xs font-semibold text-pink-600 hover:underline">Lihat semua</button>
+            </div>
+            <div class="space-y-2 max-h-44 overflow-y-auto custom-scroll pr-1">
+              ${summary.unpaidList.length === 0
+                ? '<p class="text-sm text-emerald-700 bg-emerald-50 p-3 rounded-xl">Semua anggota sudah lunas pada periode ini.</p>'
+                : summary.unpaidList.slice(0, 6).map(m => `
+                  <div class="flex items-center justify-between text-sm py-1.5 px-3 rounded-xl bg-pink-50/60">
+                    <span class="font-medium text-gray-800">${escapeHtml(m.name)}</span>
+                    <span class="text-xs px-2.5 py-0.5 rounded-full border ${m.status.badge}">${m.status.label}</span>
+                  </div>
+                `).join('')
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderEntryPage() {
+      if (state.session.role !== 'admin') {
+        return `<div class="glass-card rounded-2xl p-6 text-center text-sm text-gray-600">Akses khusus Bendahara.</div>`;
+      }
+      const editingTx = state.editingTxId ? state.data.transactions.find(t => t.id === state.editingTxId) : null;
+      const isExpense = state.entryMode === 'expense' || editingTx?.type === 'expense';
+      const today = new Date().toISOString().slice(0, 10);
+
+      return `
+        <div class="max-w-2xl mx-auto">
+          <div class="mb-6">
+            <h1 class="text-xl sm:text-2xl font-bold text-gray-900">${editingTx ? 'Edit Transaksi Kas' : 'Pencatatan Kas Kelas'}</h1>
+            <p class="text-sm text-gray-500">Setiap transaksi otomatis memperbarui riwayat, status anggota, dan saldo kas.</p>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 bg-pink-50 p-1 rounded-2xl mb-5">
+            <button onclick="state.entryMode='income';state.editingTxId=null;render()" class="py-2.5 rounded-xl text-sm font-semibold transition ${!isExpense ? 'bg-white text-pink-600 shadow-sm' : 'text-gray-600'}">
+              Pembayaran Iuran
+            </button>
+            <button onclick="state.entryMode='expense';state.editingTxId=null;render()" class="py-2.5 rounded-xl text-sm font-semibold transition ${isExpense ? 'bg-white text-rose-600 shadow-sm' : 'text-gray-600'}">
+              Catat Pengeluaran
+            </button>
+          </div>
+
+          <form onsubmit="handleSaveEntry(event)" class="glass-card rounded-2xl p-6 space-y-4">
+            ${!isExpense ? `
+              <div>
+                <label class="block text-xs font-semibold text-gray-600 mb-1.5">Nama Anggota</label>
+                <select name="memberId" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-pink-400">
+                  ${state.data.members.map(m => `<option value="${m.id}" ${editingTx?.memberId === m.id ? 'selected' : ''}>${m.no}. ${escapeHtml(m.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">Bulan Pembayaran</label>
+                  <input type="month" name="month" value="${editingTx?.month || state.selectedMonth}" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">Tanggal Pembayaran</label>
+                  <input type="date" name="date" value="${editingTx?.date || today}" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+                </div>
+              </div>
+            ` : `
+              <div>
+                <label class="block text-xs font-semibold text-gray-600 mb-1.5">Keperluan / Nama Pengeluaran</label>
+                <input type="text" name="expenseTitle" value="${escapeHtml(editingTx?.memberName || '')}" placeholder="Contoh: Beli spidol & kertas HVS" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">Bulan Periode</label>
+                  <input type="month" name="month" value="${editingTx?.month || state.selectedMonth}" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-gray-600 mb-1.5">Tanggal Pengeluaran</label>
+                  <input type="date" name="date" value="${editingTx?.date || today}" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+                </div>
+              </div>
+            `}
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-xs font-semibold text-gray-600 mb-1.5">Nominal (Rp)</label>
+                <input type="number" name="amount" min="1000" step="500" value="${editingTx?.amount || (isExpense ? '' : APP_META.monthlyFee)}" required class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-gray-600 mb-1.5">Metode Pembayaran</label>
+                <select name="method" class="w-full px-4 py-2.5 rounded-xl border border-pink-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-pink-400">
+                  <option value="Tunai" ${editingTx?.method === 'Tunai' ? 'selected' : ''}>Tunai</option>
+                  <option value="Transfer" ${editingTx?.method === 'Transfer' ? 'selected' : ''}>Transfer</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1.5">Keterangan Tambahan</label>
+              <input type="text" name="note" value="${escapeHtml(editingTx?.note || '')}" placeholder="Opsional" class="w-full px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+            </div>
+
+            <div class="flex flex-wrap gap-3 pt-2">
+              <button type="submit" class="flex-1 py-3 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-semibold text-sm shadow-md shadow-pink-200 transition">
+                ${editingTx ? 'Simpan Perubahan' : (isExpense ? 'Simpan Pengeluaran' : 'Simpan Pembayaran')}
+              </button>
+              ${editingTx ? `<button type="button" onclick="state.editingTxId=null;state.activeTab='history';render()" class="px-5 py-3 rounded-xl border border-gray-200 text-sm font-semibold text-gray-600">Batal</button>` : ''}
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    function renderStatusPage() {
+      const months = getAvailableMonths();
+      const q = state.searchStatus.trim().toLowerCase();
+      const rows = state.data.members
+        .map(m => ({ member: m, status: getMemberStatusForMonth(m.id, state.selectedMonth), total: getMemberTotalPaid(m.id) }))
+        .filter(r => {
+          const matchName = !q || r.member.name.toLowerCase().includes(q) || r.member.nim.toLowerCase().includes(q);
+          const matchStatus = state.filterStatus === 'all' || r.status.key === state.filterStatus;
+          return matchName && matchStatus;
+        });
+
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Pelacakan Status Pembayaran</h1>
+            <p class="text-sm text-gray-500">Status otomatis: Lunas, Belum Bayar, dan Menunggak.</p>
+          </div>
+          <select onchange="state.selectedMonth=this.value;render()" class="px-3.5 py-2 rounded-xl border border-pink-200 bg-white text-sm font-medium">
+            ${months.map(m => `<option value="${m}" ${m === state.selectedMonth ? 'selected' : ''}>${formatMonthLabel(m)}</option>`).join('')}
+          </select>
+        </div>
+
+        <div class="glass-card rounded-2xl p-4 mb-5 flex flex-col sm:flex-row gap-3">
+          <input type="text" value="${escapeHtml(state.searchStatus)}" oninput="state.searchStatus=this.value;render()" placeholder="Cari nama atau NIM..." class="flex-1 px-4 py-2.5 rounded-xl border border-pink-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400" />
+          <select onchange="state.filterStatus=this.value;render()" class="px-4 py-2.5 rounded-xl border border-pink-200 bg-white text-sm">
+            <option value="all" ${state.filterStatus === 'all' ? 'selected' : ''}>Semua Status</option>
+            <option value="lunas" ${state.filterStatus === 'lunas' ? 'selected' : ''}>Lunas</option>
+            <option value="belum" ${state.filterStatus === 'belum' ? 'selected' : ''}>Belum Bayar</option>
+            <option value="menunggak" ${state.filterStatus === 'menunggak' ? 'selected' : ''}>Menunggak</option>
+          </select>
+        </div>
+
+        <div class="glass-card rounded-2xl overflow-hidden">
+          <div class="overflow-x-auto custom-scroll">
+            <table class="w-full text-left text-sm">
+              <thead class="bg-pink-50/80 text-pink-900 text-xs uppercase">
+                <tr>
+                  <th class="py-3 px-4">No</th>
+                  <th class="py-3 px-4">Nama Anggota</th>
+                  <th class="py-3 px-4">NIM</th>
+                  <th class="py-3 px-4">Total Iuran</th>
+                  <th class="py-3 px-4">Status (${formatMonthLabel(state.selectedMonth)})</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-pink-100">
+                ${rows.map(({ member, status, total }) => `
+                  <tr class="hover:bg-pink-50/40">
+                    <td class="py-3 px-4 font-medium text-gray-500">${member.no}</td>
+                    <td class="py-3 px-4 font-semibold text-gray-900">${escapeHtml(member.name)}</td>
+                    <td class="py-3 px-4 text-gray-600">${escapeHtml(member.nim)}</td>
+                    <td class="py-3 px-4 font-medium text-gray-800">${formatRupiah(total)}</td>
+                    <td class="py-3 px-4"><span class="px-2.5 py-1 rounded-full text-xs font-semibold border ${status.badge}">${status.label}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMembersPage() {
+      const isAdmin = state.session.role === 'admin';
+      const editing = state.editingMemberId ? state.data.members.find(m => m.id === state.editingMemberId) : null;
+
+      return `
+        <div class="mb-6">
+          <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Data Anggota Kelas MPI 3C</h1>
+          <p class="text-sm text-gray-500">Total anggota terdaftar: ${state.data.members.length} orang.</p>
+        </div>
+
+        ${isAdmin ? `
+          <form onsubmit="handleSaveMember(event)" class="glass-card rounded-2xl p-5 mb-6 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1">Nama Lengkap</label>
+              <input type="text" name="memberName" value="${escapeHtml(editing?.name || '')}" placeholder="Nama lengkap" required class="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1">NIM</label>
+              <input type="text" name="memberNim" value="${escapeHtml(editing?.nim || '')}" placeholder="24081030XX" required class="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-sm" />
+            </div>
+            <div class="flex gap-2">
+              <button type="submit" class="flex-1 py-2.5 px-4 rounded-xl bg-pink-600 hover:bg-pink-700 text-white text-sm font-semibold">
+                ${editing ? 'Update' : 'Tambah Anggota'}
+              </button>
+              ${editing ? `<button type="button" onclick="state.editingMemberId=null;render()" class="px-3 py-2.5 rounded-xl border border-gray-200 text-sm">Batal</button>` : ''}
+            </div>
+          </form>
+        ` : ''}
+
+        <div class="glass-card rounded-2xl overflow-hidden">
+          <div class="overflow-x-auto custom-scroll">
+            <table class="w-full text-left text-sm">
+              <thead class="bg-pink-50/80 text-pink-900 text-xs uppercase">
+                <tr>
+                  <th class="py-3 px-4">No</th>
+                  <th class="py-3 px-4">Nama Lengkap</th>
+                  <th class="py-3 px-4">NIM</th>
+                  <th class="py-3 px-4">Total Pembayaran</th>
+                  <th class="py-3 px-4">Status Bulan Ini</th>
+                  ${isAdmin ? '<th class="py-3 px-4 text-right">Aksi</th>' : ''}
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-pink-100">
+                ${state.data.members.map(m => {
+                  const status = getMemberStatusForMonth(m.id, state.selectedMonth);
+                  return `
+                    <tr class="hover:bg-pink-50/40">
+                      <td class="py-3 px-4 text-gray-500">${m.no}</td>
+                      <td class="py-3 px-4 font-semibold text-gray-900">${escapeHtml(m.name)}</td>
+                      <td class="py-3 px-4 text-gray-600">${escapeHtml(m.nim)}</td>
+                      <td class="py-3 px-4 font-medium">${formatRupiah(getMemberTotalPaid(m.id))}</td>
+                      <td class="py-3 px-4"><span class="px-2.5 py-1 rounded-full text-xs font-semibold border ${status.badge}">${status.label}</span></td>
+                      ${isAdmin ? `
+                        <td class="py-3 px-4 text-right whitespace-nowrap">
+                          <button onclick="state.editingMemberId='${m.id}';render()" class="px-2.5 py-1 rounded-lg bg-pink-50 text-pink-700 text-xs font-semibold hover:bg-pink-100 mr-1">Edit</button>
+                          <button onclick="handleDeleteMember('${m.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100">Hapus</button>
+                        </td>
+                      ` : ''}
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHistoryPage() {
+      const isAdmin = state.session.role === 'admin';
+      const q = state.historySearch.trim().toLowerCase();
+      const txs = (state.data.transactions || []).filter(tx => {
+        if (!isAdmin && tx.memberId !== state.session.memberId) return false;
+        if (state.historyType !== 'all' && tx.type !== state.historyType) return false;
+        if (state.historyMonth && tx.month !== state.historyMonth) return false;
+        if (state.historyDate && tx.date !== state.historyDate) return false;
+        if (q && !tx.memberName.toLowerCase().includes(q) && !(tx.note || '').toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      return `
+        <div class="mb-6">
+          <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Riwayat Pembayaran & Kas</h1>
+          <p class="text-sm text-gray-500">${isAdmin ? 'Seluruh transaksi pemasukan dan pengeluaran kas.' : 'Riwayat pembayaran iuran pribadi Anda.'}</p>
+        </div>
+
+        <div class="glass-card rounded-2xl p-4 mb-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <input type="text" value="${escapeHtml(state.historySearch)}" oninput="state.historySearch=this.value;render()" placeholder="Cari nama / keterangan..." class="px-3.5 py-2 rounded-xl border border-pink-200 text-sm" />
+          <select onchange="state.historyType=this.value;render()" class="px-3.5 py-2 rounded-xl border border-pink-200 bg-white text-sm">
+            <option value="all" ${state.historyType === 'all' ? 'selected' : ''}>Semua Jenis</option>
+            <option value="income" ${state.historyType === 'income' ? 'selected' : ''}>Pemasukan</option>
+            <option value="expense" ${state.historyType === 'expense' ? 'selected' : ''}>Pengeluaran</option>
+          </select>
+          <input type="month" value="${state.historyMonth}" onchange="state.historyMonth=this.value;render()" class="px-3.5 py-2 rounded-xl border border-pink-200 text-sm" />
+          <input type="date" value="${state.historyDate}" onchange="state.historyDate=this.value;render()" class="px-3.5 py-2 rounded-xl border border-pink-200 text-sm" />
+        </div>
+
+        <div class="glass-card rounded-2xl overflow-hidden">
+          <div class="overflow-x-auto custom-scroll">
+            <table class="w-full text-left text-sm">
+              <thead class="bg-pink-50/80 text-pink-900 text-xs uppercase">
+                <tr>
+                  <th class="py-3 px-4">Tanggal</th>
+                  <th class="py-3 px-4">Nama / Keterangan</th>
+                  <th class="py-3 px-4">Bulan</th>
+                  <th class="py-3 px-4">Metode</th>
+                  <th class="py-3 px-4">Nominal</th>
+                  ${isAdmin ? '<th class="py-3 px-4 text-right">Aksi</th>' : ''}
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-pink-100">
+                ${txs.length === 0
+                  ? `<tr><td colspan="${isAdmin ? 6 : 5}" class="py-6 text-center text-gray-500">Belum ada transaksi sesuai filter.</td></tr>`
+                  : txs.map(tx => `
+                    <tr class="hover:bg-pink-50/40">
+                      <td class="py-3 px-4 whitespace-nowrap text-gray-600">${tx.date}</td>
+                      <td class="py-3 px-4">
+                        <div class="font-semibold text-gray-900">${escapeHtml(tx.memberName)}</div>
+                        <div class="text-xs text-gray-500">${escapeHtml(tx.note || '')}</div>
+                      </td>
+                      <td class="py-3 px-4 whitespace-nowrap text-gray-600">${formatMonthLabel(tx.month)}</td>
+                      <td class="py-3 px-4 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-xs bg-pink-50 text-pink-700">${escapeHtml(tx.method)}</span></td>
+                      <td class="py-3 px-4 whitespace-nowrap font-bold ${tx.type === 'income' ? 'text-emerald-700' : 'text-rose-700'}">
+                        ${tx.type === 'income' ? '+' : '-'}${formatRupiah(tx.amount)}
+                      </td>
+                      ${isAdmin ? `
+                        <td class="py-3 px-4 text-right whitespace-nowrap">
+                          <button onclick="state.editingTxId='${tx.id}';state.entryMode='${tx.type}';state.activeTab='entry';render()" class="px-2.5 py-1 rounded-lg bg-pink-50 text-pink-700 text-xs font-semibold mr-1">Edit</button>
+                          <button onclick="handleDeleteTx('${tx.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">Hapus</button>
+                        </td>
+                      ` : ''}
+                    </tr>
+                  `).join('')
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderReportsPage() {
+      const summary = getFinanceSummary(state.selectedMonth);
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-6 no-print">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Laporan Keuangan</h1>
+            <p class="text-sm text-gray-500">Periode ${formatMonthLabel(state.selectedMonth)}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="downloadPdfReport()" class="px-4 py-2.5 rounded-xl bg-pink-600 hover:bg-pink-700 text-white text-sm font-semibold flex items-center gap-2">
+              <i data-lucide="printer" class="w-4 h-4"></i> Unduh PDF
+            </button>
+            <button onclick="downloadExcelReport()" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2">
+              <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Unduh Excel (.csv)
+            </button>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-6 space-y-6">
+          <div class="border-b border-pink-100 pb-4 flex flex-wrap justify-between gap-2">
+            <div>
+              <h2 class="text-lg font-bold text-gray-900">${APP_META.name}</h2>
+              <p class="text-xs text-gray-500">${APP_META.institution} • Bendahara: ${APP_META.treasurer}</p>
+            </div>
+            <div class="text-right text-xs text-gray-500">
+              Periode: <strong>${formatMonthLabel(state.selectedMonth)}</strong>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="p-4 rounded-xl bg-emerald-50/70">
+              <p class="text-xs text-emerald-700 font-medium">Total Pemasukan</p>
+              <p class="text-xl font-extrabold text-emerald-900 mt-1">${formatRupiah(summary.totalIncome)}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-rose-50/70">
+              <p class="text-xs text-rose-700 font-medium">Total Pengeluaran</p>
+              <p class="text-xl font-extrabold text-rose-900 mt-1">${formatRupiah(summary.totalExpense)}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-pink-50">
+              <p class="text-xs text-pink-700 font-medium">Saldo Akhir</p>
+              <p class="text-xl font-extrabold text-pink-900 mt-1">${formatRupiah(summary.balance)}</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div>
+              <h3 class="font-bold text-sm text-gray-900 mb-2">Sudah Membayar (${summary.paidList.length})</h3>
+              <ul class="text-xs space-y-1 text-gray-700 bg-emerald-50/40 p-3.5 rounded-xl">
+                ${summary.paidList.map(m => `<li>• ${escapeHtml(m.name)} (${escapeHtml(m.nim)})</li>`).join('') || '<li>Belum ada</li>'}
+              </ul>
+            </div>
+            <div>
+              <h3 class="font-bold text-sm text-gray-900 mb-2">Belum Membayar / Menunggak (${summary.unpaidList.length})</h3>
+              <ul class="text-xs space-y-1 text-gray-700 bg-rose-50/40 p-3.5 rounded-xl">
+                ${summary.unpaidList.map(m => `<li>• ${escapeHtml(m.name)} — <strong>${m.status.label}</strong></li>`).join('') || '<li>Semua sudah lunas</li>'}
+              </ul>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderNotificationsPage() {
+      const summary = getFinanceSummary(state.selectedMonth);
+      return `
+        <div class="mb-6">
+          <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Notifikasi & Pengingat Iuran</h1>
+          <p class="text-sm text-gray-500">Batas pembayaran setiap hari Senin. Salin pesan WA untuk menindaklanjuti anggota.</p>
+        </div>
+
+        <div class="space-y-3">
+          ${summary.unpaidList.length === 0
+            ? `<div class="glass-card rounded-2xl p-6 text-center text-emerald-700 font-medium">Alhamdulillah, seluruh anggota sudah lunas pada ${formatMonthLabel(state.selectedMonth)}.</div>`
+            : summary.unpaidList.map(m => {
+              const lastSent = state.data.sentReminders?.[m.id];
+              return `
+                <div class="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="font-bold text-gray-900">${escapeHtml(m.name)}</span>
+                      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold border ${m.status.badge}">${m.status.label}</span>
+                    </div>
+                    <p class="text-xs text-gray-500 mt-0.5">NIM: ${escapeHtml(m.nim)} ${lastSent ? `• Terakhir diingatkan: ${lastSent}` : ''}</p>
+                  </div>
+                  <button onclick='copyReminderText(${JSON.stringify({ id: m.id, name: m.name })}, "${m.status.label}")' class="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-700 text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0">
+                    <i data-lucide="copy" class="w-4 h-4"></i> Salin Pesan WA
+                  </button>
+                </div>
+              `;
+            }).join('')
+          }
+        </div>
+      `;
+    }
+
+    function render() {
+      const root = document.getElementById('app');
+      if (!state.session) {
+        root.innerHTML = renderLoginScreen();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+
+      const isAdmin = state.session.role === 'admin';
+      const pages = {
+        dashboard: renderDashboard,
+        entry: renderEntryPage,
+        status: renderStatusPage,
+        members: renderMembersPage,
+        history: renderHistoryPage,
+        reports: renderReportsPage,
+        notifications: renderNotificationsPage
+      };
+
+      root.innerHTML = `
+        <div class="min-h-screen flex flex-col lg:flex-row">
+          <!-- Sidebar Desktop -->
+          <aside class="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-pink-100 p-4 no-print">
+            <div class="flex items-center gap-3 px-2 mb-6">
+              <div class="w-10 h-10 rounded-xl bg-pink-100 text-pink-600 flex items-center justify-center">
+                <i data-lucide="wallet" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <div class="font-extrabold text-sm text-gray-900">${APP_META.name}</div>
+                <div class="text-[11px] text-pink-600 font-medium">${APP_META.className} • ${APP_META.treasurer}</div>
+              </div>
+            </div>
+
+            <nav class="space-y-1 flex-1">${renderNavItems()}</nav>
+
+            <div class="pt-4 border-t border-pink-100 space-y-2">
+              <button onclick="downloadSelfContainedHtml()" class="w-full py-2 px-3 rounded-xl bg-pink-50 hover:bg-pink-100 text-pink-700 text-xs font-semibold flex items-center gap-2">
+                <i data-lucide="download" class="w-4 h-4"></i> Unduh Aplikasi (.html)
+              </button>
+              ${isAdmin ? `
+                <button onclick="handleResetDemoData()" class="w-full py-2 px-3 rounded-xl text-gray-500 hover:bg-gray-100 text-xs font-medium flex items-center gap-2">
+                  <i data-lucide="rotate-ccw" class="w-4 h-4"></i> Reset Data Awal
+                </button>
+              ` : ''}
+              <button onclick="handleLogout()" class="w-full py-2 px-3 rounded-xl text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center gap-2">
+                <i data-lucide="log-out" class="w-4 h-4"></i> Keluar (${escapeHtml(state.session.label)})
+              </button>
+            </div>
+          </aside>
+
+          <!-- Main Area -->
+          <div class="flex-1 lg:pl-64 flex flex-col min-w-0">
+            <!-- Mobile Header -->
+            <header class="lg:hidden sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-pink-100 px-4 py-3 flex items-center justify-between no-print">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-pink-100 text-pink-600 flex items-center justify-center">
+                  <i data-lucide="wallet" class="w-4 h-4"></i>
+                </div>
+                <div>
+                  <div class="font-bold text-sm text-gray-900">${APP_META.name}</div>
+                  <div class="text-[11px] text-pink-600">${isAdmin ? 'Bendahara' : escapeHtml(state.session.label)}</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="downloadSelfContainedHtml()" class="p-2 rounded-xl bg-pink-50 text-pink-700" title="Unduh HTML">
+                  <i data-lucide="download" class="w-4 h-4"></i>
+                </button>
+                <button onclick="state.mobileMenuOpen=!state.mobileMenuOpen;render()" class="p-2 rounded-xl border border-pink-200 text-gray-700">
+                  <i data-lucide="${state.mobileMenuOpen ? 'x' : 'menu'}" class="w-5 h-5"></i>
+                </button>
+              </div>
+            </header>
+
+            ${state.mobileMenuOpen ? `
+              <div class="lg:hidden bg-white border-b border-pink-100 p-4 space-y-1 no-print">
+                ${renderNavItems()}
+                <button onclick="handleLogout()" class="w-full mt-2 py-2.5 px-3 rounded-xl text-rose-600 bg-rose-50 text-xs font-semibold flex items-center gap-2">
+                  <i data-lucide="log-out" class="w-4 h-4"></i> Keluar
+                </button>
+              </div>
+            ` : ''}
+
+            <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
+              ${(pages[state.activeTab] || renderDashboard)()}
+            </main>
+          </div>
+        </div>
+      `;
+
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    // Boot
+    window.addEventListener('DOMContentLoaded', () => {
+      state.data = loadData();
+      if (window.__EMBEDDED_KAS_DATA__ && !localStorage.getItem(APP_META.storageKey)) {
+        state.data = window.__EMBEDDED_KAS_DATA__;
+        saveData(state.data);
+      }
+      render();
+    });
+  </script>
+
+</body></html>
